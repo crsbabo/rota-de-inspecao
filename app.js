@@ -851,7 +851,6 @@ function getFilteredActivityReportRows() {
 }
 
 function loadAdminReport() {
-  loadAdminEmailSetting();
   populateReportTechnicianFilter();
 
   const allRows = getActivityReportRows();
@@ -887,54 +886,6 @@ function loadAdminReport() {
     `;
     tbody.appendChild(tr);
   });
-}
-
-async function loadAdminEmailSetting() {
-  const section = document.getElementById('admin-email-section');
-  const checkbox = document.getElementById('admin-email-enabled');
-  const message = document.getElementById('admin-email-message');
-  const revision = sessionRevision;
-  section.hidden = currentUser?.role !== 'admin' || currentUser.username !== 'admin';
-  if (section.hidden) return;
-  checkbox.disabled = true;
-  message.textContent = 'Verificando o envio de e-mails…';
-  try {
-    const settings = db.collection('notificationSettings');
-    const [preference, transport] = await Promise.all([
-      settings.doc('adminDailyEmail').get(),
-      settings.doc('adminEmailTransport').get()
-    ]);
-    if (revision !== sessionRevision) return;
-    checkbox.checked = preference.data()?.enabled === true;
-    checkbox.disabled = transport.data()?.ready !== true && !checkbox.checked;
-    message.textContent = transport.data()?.ready === true
-      ? 'Um resumo nos dias úteis, no horário dos lembretes da manhã.'
-      : 'O envio aguarda a configuração do remetente.';
-  } catch {
-    if (revision === sessionRevision) message.textContent = 'Não foi possível consultar a configuração.';
-  }
-}
-
-async function saveAdminEmailSetting() {
-  if (currentUser?.role !== 'admin' || currentUser.username !== 'admin') return;
-  const checkbox = document.getElementById('admin-email-enabled');
-  const message = document.getElementById('admin-email-message');
-  const revision = sessionRevision;
-  const enabled = checkbox.checked;
-  checkbox.disabled = true;
-  try {
-    await db.collection('notificationSettings').doc('adminDailyEmail').set({ enabled });
-    if (revision === sessionRevision) message.textContent = enabled
-      ? 'Você receberá o resumo nos dias úteis.'
-      : 'Resumo diário desativado.';
-  } catch {
-    if (revision === sessionRevision) {
-      checkbox.checked = !enabled;
-      message.textContent = 'Não foi possível salvar. Tente novamente.';
-    }
-  } finally {
-    if (revision === sessionRevision) checkbox.disabled = false;
-  }
 }
 
 function buildActivityReportCsv(rows = getFilteredActivityReportRows()) {
