@@ -360,7 +360,11 @@ test('a new activity uses the selected first inspection date', async () => {
 
   vm.runInContext(`
     activitiesList = [];
-    saveActivities = async () => {};
+    db = {
+      collection: () => ({ doc: () => ({ id: 'new-activity' }) }),
+      runTransaction: work => work({ set: (ref, data) => activitiesList.push(data) })
+    };
+    syncDataFromFirebase = async () => {};
     loadAdminActivities = () => {};
   `, context);
 
@@ -389,8 +393,14 @@ test('after the first execution, the next date follows the configured periodicit
       nextDueDate: '2026-10-05'
     }];
     currentExecutingActivity = activitiesList[0];
-    addHistoryRecord = async () => {};
-    saveActivities = async () => {};
+    db = {
+      collection: name => ({ doc: id => ({ id: id || 'history-1', name }) }),
+      runTransaction: work => work({
+        get: async () => ({ data: () => activitiesList[0] }),
+        set: (ref, data) => historyList.push(data),
+        update: () => {}
+      })
+    };
     loadTechnicianActivities = () => {};
     showPage = () => {};
   `, context);
@@ -405,6 +415,8 @@ test('after the first execution, the next date follows the configured periodicit
     vm.runInContext('activitiesList[0].nextDueDate', context),
     vm.runInContext('getFutureDate(7)', context)
   );
+  assert.equal(vm.runInContext('historyList[0].techUsername', context), 'tech');
+  assert.equal(vm.runInContext('activitiesList[0].lastExecutionId', context), 'history-1');
 });
 
 test('Firebase user deletion removes the document and updates assignments in one batch', async () => {
@@ -414,12 +426,15 @@ test('Firebase user deletion removes the document and updates assignments in one
     batch() {
       return {
         delete(ref) { operations.push(['delete', ref.path]); },
-        set(ref, data) { operations.push(['set', ref.path, data]); },
+        update(ref, data) { operations.push(['update', ref.path, data]); },
         async commit() { operations.push(['commit']); }
       };
     },
     collection(collectionName) {
       return {
+        where() {
+          return { get: async () => ({ docs: [{ ref: { path: 'activities/a1' } }] }) };
+        },
         doc(id) {
           return { path: `${collectionName}/${id}` };
         }
@@ -432,6 +447,8 @@ test('Firebase user deletion removes the document and updates assignments in one
   vm.runInContext(`
     db = __dbMock;
     useFirebase = true;
+    currentUser = { username: 'admin', role: 'admin' };
+    firebase.firestore.FieldValue = { arrayRemove: username => ({ removed: username }) };
     usersList = [
       { username: 'admin', role: 'admin' },
       { username: 'tech', role: 'tecnico' }
@@ -441,17 +458,21 @@ test('Firebase user deletion removes the document and updates assignments in one
       { id: 'a2', assignedTo: ['other'], title: 'B' }
     ];
     loadAdminUsers = () => { __reloads += 1; };
+    loadAdminActivities = () => {};
+    syncDataFromFirebase = async () => {
+      usersList = usersList.filter(user => user.username !== 'tech');
+      activitiesList[0].assignedTo = [];
+    };
   `, context);
 
   await vm.runInContext("deleteUser('tech')", context);
 
   assert.deepEqual(operations.map(operation => operation.slice(0, 2)), [
     ['delete', 'users/tech'],
-    ['set', 'activities/a1'],
+    ['update', 'activities/a1'],
     ['commit']
   ]);
-  assert.deepEqual(Array.from(operations[1][2].assignedTo), []);
-  assert.equal(operations[1][2].appSecretKey, 'sulcorte_inspec_2026');
+  assert.equal(operations[1][2].assignedTo.removed, 'tech');
   assert.equal(vm.runInContext('usersList.length', context), 1);
   assert.equal(vm.runInContext("activitiesList[0].assignedTo.includes('tech')", context), false);
   assert.equal(context.__reloads, 1);
@@ -489,25 +510,31 @@ test('Firebase activity deletion targets the activity document', async () => {
   assert.equal(context.__reloads, 1);
 });
 
-test('admin session loads activities before opening the initial dashboard', async () => {
-  const sessionStorage = createStorage({
-    logged_user: JSON.stringify({ username: 'admin', role: 'admin' })
-  });
-  const context = createAppContext({ sessionStorage });
+test('the admin dashboard only opens after resolving a Firebase account and loading its data', async () => {
+  const context = createAppContext();
   context.__calls = [];
 
   vm.runInContext(`
-    initDatabase = async () => {};
-    registerAppServiceWorker = async () => ({});
+    firebase.auth = () => ({ currentUser: { uid: 'account-id' } });
+    db = {
+      collection: name => ({
+        doc: () => ({
+          get: async () => ({ exists: true, data: () => name === 'accessProfiles'
+            ? { username: 'admin' }
+            : { name: 'Administrador', role: 'admin' } })
+        })
+      })
+    };
     updateHeader = () => {};
+    syncDataFromFirebase = async user => __calls.push(user.username);
     loadAdminUsers = () => __calls.push('users');
     loadAdminActivities = () => __calls.push('activities');
     showPage = page => __calls.push(page);
   `, context);
 
-  await context.__domReady();
+  await vm.runInContext("applyAuthSession({ uid: 'account-id' })", context);
 
-  assert.deepEqual(Array.from(context.__calls), ['users', 'activities', 'admin-activities']);
+  assert.deepEqual(Array.from(context.__calls), ['login-page', 'admin', 'users', 'activities', 'admin-activities']);
 });
 
 test('the app reuses one combined service worker registration', async () => {

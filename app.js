@@ -13,6 +13,10 @@ let qrScanProcessing = false;
 let db = null;
 let useFirebase = false;
 let appServiceWorkerRegistrationPromise = null;
+let sessionRevision = 0;
+let alternateProfile = null;
+const localPilot = window.location.hostname === 'localhost'
+  && new URLSearchParams(window.location.search).has('emulador');
 
 // =====================================================
 // FIREBASE CONFIG — conectado automaticamente em
@@ -27,8 +31,6 @@ const FIREBASE_CONFIG = {
   appId: "1:917565341973:web:326999b01b419b031c291c"
 };
 
-// Chave secreta de proteção das regras do Firestore (Opção A)
-const APP_SECRET_KEY = 'sulcorte_inspec_2026';
 
 // VAPID Key para Firebase Cloud Messaging (Push Notifications)
 const FCM_VAPID_KEY = 'BM790p-_0RTCfUGid5jR817oiY53axShuSrB6wAqR6L_Dfjosgqb5_KQiO-Uy5hKBnzXcPl3rk9DeqLmRCSMazU';
@@ -36,36 +38,6 @@ const FCM_VAPID_KEY = 'BM790p-_0RTCfUGid5jR817oiY53axShuSrB6wAqR6L_Dfjosgqb5_KQi
 // FCM Messaging instance
 let messaging = null;
 
-// Default Mock Data
-const DEFAULT_USERS = [
-  { username: 'admin', password: '123', name: 'Administrador', role: 'admin', assignments: [] },
-  { username: 'cristiano', password: '123', name: 'Cristiano Sbabo', role: 'tecnico', assignments: [] }
-];
-
-const DEFAULT_ACTIVITIES = [
-  { 
-    id: 'act-1', 
-    title: 'Inspeção do Compressor Principal', 
-    description: '1. Verificar nível de óleo do cárter.\n2. Purgar condensado do reservatório de ar.\n3. Checar ruídos anormais e temperatura de trabalho.\n4. Confirmar se a pressão está regulada entre 6 e 8 bar.', 
-    periodicity: 7, // em dias
-    qrCode: 'COMP-01',
-    assignedTo: ['cristiano'], // usernames dos técnicos
-    lastExecuted: null,
-    firstDueDate: getFutureDate(0),
-    nextDueDate: getFutureDate(0) // Disponível hoje
-  },
-  { 
-    id: 'act-2', 
-    title: 'Lubrificação das Guias do Torno', 
-    description: '1. Limpar cavacos e resíduos das guias lineares.\n2. Aplicar óleo lubrificante específico nas guias.\n3. Verificar nível do reservatório do lubrificador automático.', 
-    periodicity: 3, 
-    qrCode: 'TORNO-02',
-    assignedTo: ['cristiano'],
-    lastExecuted: null,
-    firstDueDate: getFutureDate(1),
-    nextDueDate: getFutureDate(1) // Disponível amanhã
-  }
-];
 
 // Helper: Calculate future date
 function getFutureDate(daysOffset) {
@@ -113,19 +85,25 @@ function loadFirebaseConfig() {
   try {
     // Verifica se já foi inicializado anteriormente
     if (!firebase.apps.length) {
-      firebase.initializeApp(FIREBASE_CONFIG);
+      firebase.initializeApp(localPilot
+        ? { ...FIREBASE_CONFIG, projectId: 'demo-rota-inspecao' }
+        : FIREBASE_CONFIG);
     }
     db = firebase.firestore();
+    if (localPilot) {
+      firebase.auth().useEmulator('http://localhost:9099');
+      db.useEmulator('localhost', 8080);
+    }
     useFirebase = true;
     console.log("Firebase Firestore conectado automaticamente!");
 
     // Initialize FCM Messaging
     try {
-      messaging = firebase.messaging();
+      messaging = localPilot ? null : firebase.messaging();
       console.log('Firebase Messaging inicializado.');
 
       // Escutar mensagens quando o aplicativo estiver aberto em primeiro plano
-      messaging.onMessage((payload) => {
+      messaging?.onMessage((payload) => {
         console.log('Mensagem Push recebida em 1º plano:', payload);
         const title = payload.notification?.title || payload.data?.title || '⚠️ Inspeção Pendente';
         const body = payload.notification?.body || payload.data?.body || 'Você possui inspeções de manutenção pendentes.';
@@ -149,151 +127,27 @@ function loadFirebaseConfig() {
     if (statusEl) statusEl.innerHTML = '<span class="badge badge-success">ONLINE</span>';
     return true;
   } catch (e) {
-    console.error("Erro ao inicializar Firebase. Usando LocalStorage.", e);
+    console.error("Erro ao inicializar Firebase.", e);
     useFirebase = false;
     const statusEl = document.getElementById('db-status');
-    if (statusEl) statusEl.innerHTML = '<span class="badge badge-warning">LOCAL</span>';
+    if (statusEl) statusEl.innerHTML = '<span class="badge badge-warning">OFFLINE</span>';
     return false;
   }
 }
 
-// Check and Initialize Storage
-async function initDatabase() {
-  loadFirebaseConfig();
-  
-  if (useFirebase) {
-    try {
-      // Sync from Firebase
-      await syncDataFromFirebase();
-    } catch (e) {
-      console.error("Erro ao sincronizar com Firebase. Usando fallbacks.", e);
-      useFirebase = false;
-      document.getElementById('db-status').innerHTML = '<span class="badge badge-warning">LOCAL</span>';
-      alert("Erro ao conectar com o Firebase:\n" + e.message + "\n\nO aplicativo continuará funcionando temporariamente em modo Local (LocalStorage). Verifique se as Regras de Segurança (Security Rules) do Firestore estão configuradas para permitir gravação.");
-      initLocalStorageFallback();
-    }
-  } else {
-    initLocalStorageFallback();
-  }
-}
-
-function initLocalStorageFallback() {
-  if (!localStorage.getItem('inspec_users')) {
-    localStorage.setItem('inspec_users', JSON.stringify(DEFAULT_USERS));
-  }
-  if (!localStorage.getItem('inspec_activities')) {
-    localStorage.setItem('inspec_activities', JSON.stringify(DEFAULT_ACTIVITIES));
-  }
-  if (!localStorage.getItem('inspec_history')) {
-    localStorage.setItem('inspec_history', JSON.stringify([]));
-  }
-  
-  usersList = JSON.parse(localStorage.getItem('inspec_users'));
-  activitiesList = JSON.parse(localStorage.getItem('inspec_activities'));
-  historyList = JSON.parse(localStorage.getItem('inspec_history'));
-}
-
-async function syncDataFromFirebase() {
-  // Load Users - filter by security key
-  const usersSnapshot = await db.collection('users')
-    .where('appSecretKey', '==', APP_SECRET_KEY)
-    .get();
-  if (usersSnapshot.empty) {
-    // Seed default users to Firebase
-    for (let u of DEFAULT_USERS) {
-      const docData = { ...u, appSecretKey: APP_SECRET_KEY };
-      await db.collection('users').doc(u.username).set(docData);
-    }
-    usersList = [...DEFAULT_USERS];
-  } else {
-    usersList = usersSnapshot.docs.map(doc => {
-      const data = doc.data();
-      delete data.appSecretKey;
-      return data;
-    });
-  }
-
-  // Load Activities - filter by security key
-  const actSnapshot = await db.collection('activities')
-    .where('appSecretKey', '==', APP_SECRET_KEY)
-    .get();
-  if (actSnapshot.empty) {
-    for (let act of DEFAULT_ACTIVITIES) {
-      const docData = { ...act, appSecretKey: APP_SECRET_KEY };
-      await db.collection('activities').doc(act.id).set(docData);
-    }
-    activitiesList = [...DEFAULT_ACTIVITIES];
-  } else {
-    activitiesList = actSnapshot.docs.map(doc => {
-      const data = doc.data();
-      delete data.appSecretKey;
-      return data;
-    });
-  }
-
-  // Load History - filter by security key (without ordering to avoid Firestore Index errors)
-  const histSnapshot = await db.collection('history')
-    .where('appSecretKey', '==', APP_SECRET_KEY)
-    .get();
-  
-  // Map and sort in memory by timestamp descending
-  historyList = histSnapshot.docs.map(doc => {
-    const data = doc.data();
-    delete data.appSecretKey;
-    return data;
-  });
-  historyList.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-}
-
-// Generic Save functions
-async function saveUsers() {
-  try {
-    if (useFirebase) {
-      for (let u of usersList) {
-        const docData = { ...u, appSecretKey: APP_SECRET_KEY };
-        await db.collection('users').doc(u.username).set(docData);
-      }
-    } else {
-      localStorage.setItem('inspec_users', JSON.stringify(usersList));
-    }
-  } catch (e) {
-    console.error("Erro ao salvar usuários:", e);
-    alert("Erro ao salvar usuário no Firebase:\n" + e.message + "\n\nPor favor, configure as regras de segurança (Security Rules) do seu Firestore para permitir escrita pública.");
-    throw e;
-  }
-}
-
-async function saveActivities() {
-  try {
-    if (useFirebase) {
-      for (let act of activitiesList) {
-        const docData = { ...act, appSecretKey: APP_SECRET_KEY };
-        await db.collection('activities').doc(act.id).set(docData);
-      }
-    } else {
-      localStorage.setItem('inspec_activities', JSON.stringify(activitiesList));
-    }
-  } catch (e) {
-    console.error("Erro ao salvar atividades:", e);
-    alert("Erro ao salvar atividade no Firebase:\n" + e.message + "\n\nPor favor, configure as regras de segurança (Security Rules) do seu Firestore para permitir escrita pública.");
-    throw e;
-  }
-}
-
-async function addHistoryRecord(record) {
-  historyList.unshift(record);
-  try {
-    if (useFirebase) {
-      const docData = { ...record, appSecretKey: APP_SECRET_KEY };
-      await db.collection('history').add(docData);
-    } else {
-      localStorage.setItem('inspec_history', JSON.stringify(historyList));
-    }
-  } catch (e) {
-    console.error("Erro ao salvar histórico:", e);
-    alert("Erro ao salvar registro de histórico no Firebase:\n" + e.message + "\n\nPor favor, configure as regras de segurança (Security Rules) do seu Firestore para permitir escrita pública.");
-    throw e;
-  }
+async function syncDataFromFirebase(user, revision = sessionRevision) {
+  const admin = user.role === 'admin';
+  const activities = db.collection('activities');
+  const [tasks, profiles, history] = await Promise.all([
+    (admin ? activities : activities.where('assignedTo', 'array-contains', user.username)).get(),
+    admin ? db.collection('users').get() : null,
+    admin ? db.collection('history').get() : null
+  ]);
+  if (revision !== sessionRevision) return;
+  activitiesList = tasks.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+  usersList = profiles ? profiles.docs.map(doc => ({ ...doc.data(), username: doc.id })) : [];
+  historyList = history ? history.docs.map(doc => doc.data())
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)) : [];
 }
 
 // ----------------------------------------------------
@@ -346,12 +200,15 @@ function showPage(pageId) {
 
 function updateHeader() {
   const header = document.getElementById('app-header');
+  const switchButton = document.getElementById('switch-profile');
   if (!currentUser) {
     header.style.display = 'none';
     return;
   }
   
   header.style.display = 'flex';
+  switchButton.hidden = !alternateProfile;
+  switchButton.textContent = currentUser.role === 'admin' ? 'Usar como técnico' : 'Usar como administrador';
   
   const nameEl = document.getElementById('logged-user-name');
   const badgeEl = document.getElementById('logged-user-badge');
@@ -375,40 +232,82 @@ function updateHeader() {
   }
 }
 
-async function logout() {
-  const userLeaving = currentUser;
-  if (userLeaving && userLeaving.role === 'tecnico') {
-    await unregisterCurrentNotificationDevice(userLeaving.username);
-  }
-
-  currentUser = null;
-  sessionStorage.removeItem('logged_user');
-  updateHeader();
-  showPage('login-page');
-  
-  // Reset form inputs
-  document.getElementById('login-username').value = '';
-  document.getElementById('login-password').value = '';
+function loginFeedback(message) {
+  const el = document.getElementById('login-error');
+  el.textContent = message;
+  el.style.display = message ? 'block' : 'none';
 }
 
-// ----------------------------------------------------
-// AUTHENTICATION LOGIC
-// ----------------------------------------------------
-async function handleLogin(e) {
-  e.preventDefault();
-  const userIn = document.getElementById('login-username').value.trim().toLowerCase();
-  const passIn = document.getElementById('login-password').value;
-  const errorMsg = document.getElementById('login-error');
+async function logout() {
+  if (currentUser?.role === 'tecnico') await unregisterCurrentNotificationDevice(currentUser.username);
+  await firebase.auth().signOut();
+}
 
-  errorMsg.style.display = 'none';
+async function handleLogin(event) {
+  event.preventDefault();
+  const email = document.getElementById('login-username').value.trim();
+  const password = document.getElementById('login-password');
+  try {
+    await firebase.auth().signInWithEmailAndPassword(email, password.value);
+  } catch (error) {
+    loginFeedback(error.code === 'auth/network-request-failed'
+      ? 'Sem conexão. Tente novamente.'
+      : 'Não foi possível entrar. Verifique o e-mail e a senha.');
+  } finally {
+    password.value = '';
+  }
+}
 
-  const user = usersList.find(u => u.username === userIn && u.password === passIn);
+async function resetLoginPassword() {
+  const email = document.getElementById('login-username');
+  if (!email.value.trim() || !email.checkValidity()) {
+    loginFeedback('Informe um e-mail válido.');
+    return;
+  }
+  try {
+    await firebase.auth().sendPasswordResetEmail(email.value.trim());
+  } catch (error) {
+    if (error.code !== 'auth/user-not-found') {
+      loginFeedback('Não foi possível solicitar o link. Tente novamente mais tarde.');
+      return;
+    }
+  }
+  loginFeedback('Se houver uma conta para esse e-mail, você receberá um link para definir a senha.');
+}
 
-  if (user) {
+async function switchProfile() {
+  const account = firebase.auth().currentUser;
+  if (!account || !alternateProfile || !currentUser) return;
+  await applyAuthSession(account, currentUser.role === 'admin');
+}
+
+async function applyAuthSession(account, preferTechnician = false) {
+  const revision = ++sessionRevision;
+  currentUser = null;
+  alternateProfile = null;
+  usersList = [];
+  activitiesList = [];
+  historyList = [];
+  updateHeader();
+  showPage('login-page');
+  if (!account) return;
+  try {
+    const link = await db.collection('accessProfiles').doc(account.uid).get();
+    if (!link.exists) throw new Error('Perfil ausente');
+    const { username: primary, technicianUsername } = link.data();
+    const username = preferTechnician && technicianUsername ? technicianUsername : primary;
+    const profile = await db.collection('users').doc(username).get();
+    if (!profile.exists || !['admin', 'tecnico'].includes(profile.data().role)) {
+      throw new Error('Perfil sem acesso');
+    }
+    const user = { username, name: profile.data().name, role: profile.data().role };
+    if (revision !== sessionRevision || firebase.auth().currentUser?.uid !== account.uid) return;
+    await syncDataFromFirebase(user, revision);
+    if (revision !== sessionRevision || firebase.auth().currentUser?.uid !== account.uid) return;
     currentUser = user;
-    sessionStorage.setItem('logged_user', JSON.stringify(user));
+    alternateProfile = technicianUsername || null;
+    loginFeedback('');
     updateHeader();
-    
     if (user.role === 'admin') {
       loadAdminUsers();
       loadAdminActivities();
@@ -418,9 +317,10 @@ async function handleLogin(e) {
       showPage('tech-home');
       checkNotificationBanner();
     }
-  } else {
-    errorMsg.innerText = 'Usuário ou senha incorretos.';
-    errorMsg.style.display = 'block';
+  } catch (error) {
+    if (revision !== sessionRevision || firebase.auth().currentUser?.uid !== account.uid) return;
+    await firebase.auth().signOut();
+    loginFeedback('A conta está sem acesso ou sem conexão. Consulte o administrador.');
   }
 }
 
@@ -439,15 +339,12 @@ function loadAdminUsers() {
     card.innerHTML = `
       <div class="card-header">
         <div>
-          <div class="card-title">${user.name}</div>
-          <div class="card-meta">@${user.username}</div>
+          <div class="card-title">${escapeReportHtml(user.name)}</div>
+          <div class="card-meta">@${escapeReportHtml(user.username)}</div>
         </div>
         <span class="badge ${user.role === 'admin' ? 'badge-warning' : 'badge-info'}">
           ${user.role === 'admin' ? 'Admin' : 'Técnico'}
         </span>
-      </div>
-      <div class="card-body">
-        <p>Senha de acesso: <code>${user.password}</code></p>
       </div>
       <div class="card-actions" style="${isPrimaryAdmin ? 'display:none;' : ''}">
         <button class="btn btn-secondary btn-sm" onclick="openUserModal('${user.username}')">Editar</button>
@@ -466,7 +363,6 @@ function openUserModal(username = '') {
   document.getElementById('user-username').value = '';
   document.getElementById('user-username').disabled = false;
   document.getElementById('user-name').value = '';
-  document.getElementById('user-password').value = '';
   document.getElementById('user-role').value = 'tecnico';
   
   if (username) {
@@ -476,7 +372,6 @@ function openUserModal(username = '') {
       document.getElementById('user-username').value = user.username;
       document.getElementById('user-username').disabled = true; // Username is primary key
       document.getElementById('user-name').value = user.name;
-      document.getElementById('user-password').value = user.password;
       document.getElementById('user-role').value = user.role;
     }
   } else {
@@ -490,77 +385,45 @@ function closeUserModal() {
   document.getElementById('user-modal').classList.remove('active');
 }
 
-async function saveUserForm(e) {
-  e.preventDefault();
-  const username = document.getElementById('user-username').value.trim().toLowerCase();
+async function saveUserForm(event) {
+  event.preventDefault();
+  const username = document.getElementById('user-username').value;
   const name = document.getElementById('user-name').value.trim();
-  const password = document.getElementById('user-password').value;
   const role = document.getElementById('user-role').value;
-
-  if (!username || !name || !password) {
-    alert("Por favor, preencha todos os campos obrigatórios.");
+  const existing = usersList.find(user => user.username === username);
+  if (!existing || !name || !['admin', 'tecnico'].includes(role)) return;
+  if (username === currentUser.username && role !== currentUser.role) {
+    alert('Peça que outro administrador altere o seu perfil.');
     return;
   }
-
-  const existingIndex = usersList.findIndex(u => u.username === username);
-
-  if (existingIndex > -1) {
-    // Edit
-    usersList[existingIndex].name = name;
-    usersList[existingIndex].password = password;
-    usersList[existingIndex].role = role;
-  } else {
-    // New
-    usersList.push({ username, name, password, role, assignments: [] });
+  try {
+    await db.collection('users').doc(username).update({ name, role });
+    Object.assign(existing, { name, role });
+    loadAdminUsers();
+    closeUserModal();
+  } catch (error) {
+    console.error('Erro ao editar perfil:', error);
+    alert('Não foi possível editar o perfil.');
   }
-
-  await saveUsers();
-  loadAdminUsers();
-  closeUserModal();
 }
 
 async function deleteUser(username) {
-  if (username === 'admin') {
-    alert("O usuário administrador principal não pode ser excluído.");
-    return;
-  }
-  if (confirm(`Tem certeza que deseja excluir o usuário @${username}?`)) {
-    const nextUsers = usersList.filter(u => u.username !== username);
-    const nextActivities = activitiesList.map(act => ({
-      ...act,
-      assignedTo: (act.assignedTo || []).filter(u => u !== username)
-    }));
-
-    try {
-      if (useFirebase) {
-        // Delete the user and clean assignments atomically so a partial
-        // failure cannot leave a removed user assigned to an activity.
-        const batch = db.batch();
-        batch.delete(db.collection('users').doc(username));
-
-        nextActivities.forEach((act, index) => {
-          const previousAssignments = activitiesList[index].assignedTo || [];
-          if (previousAssignments.includes(username)) {
-            batch.set(
-              db.collection('activities').doc(act.id),
-              { ...act, appSecretKey: APP_SECRET_KEY }
-            );
-          }
-        });
-
-        await batch.commit();
-      } else {
-        localStorage.setItem('inspec_users', JSON.stringify(nextUsers));
-        localStorage.setItem('inspec_activities', JSON.stringify(nextActivities));
-      }
-
-      usersList = nextUsers;
-      activitiesList = nextActivities;
-      loadAdminUsers();
-    } catch (e) {
-      console.error('Erro ao excluir usuário:', e);
-      alert('Erro ao excluir usuário:\n' + e.message);
-    }
+  if (username === 'admin' || username === currentUser.username) return;
+  if (!confirm(`Revogar o acesso de @${username}?`)) return;
+  try {
+    const assigned = await db.collection('activities').where('assignedTo', 'array-contains', username).get();
+    const batch = db.batch();
+    batch.delete(db.collection('users').doc(username));
+    assigned.docs.forEach(doc => {
+      batch.update(doc.ref, { assignedTo: firebase.firestore.FieldValue.arrayRemove(username) });
+    });
+    await batch.commit();
+    await syncDataFromFirebase(currentUser);
+    loadAdminUsers();
+    loadAdminActivities();
+  } catch (error) {
+    console.error('Erro ao revogar acesso:', error);
+    alert('Não foi possível revogar o acesso.');
   }
 }
 
@@ -702,39 +565,30 @@ async function saveActivityForm(e) {
     return;
   }
 
-  if (id) {
-    // Edit
-    const idx = activitiesList.findIndex(a => a.id === id);
-    if (idx > -1) {
-      activitiesList[idx].title = title;
-      activitiesList[idx].description = description;
-      activitiesList[idx].periodicity = periodicity;
-      activitiesList[idx].qrCode = qrCode;
-      activitiesList[idx].assignedTo = assignedTo;
-      // Before the first execution, the admin can reschedule the starting
-      // date. Once executed, recurrence remains anchored to lastExecuted.
-      if (!activitiesList[idx].lastExecuted) {
-        activitiesList[idx].firstDueDate = firstDueDate;
-        activitiesList[idx].nextDueDate = firstDueDate;
+  if (id && !existingActivity) return;
+  const collection = db.collection('activities');
+  const ref = id ? collection.doc(id) : collection.doc();
+  const fields = { title, description, periodicity, qrCode, assignedTo };
+  try {
+    await db.runTransaction(async transaction => {
+      if (id) {
+        const snapshot = await transaction.get(ref);
+        if (!snapshot.exists) throw new Error('Atividade não encontrada');
+        transaction.update(ref, snapshot.data().lastExecuted
+          ? fields
+          : { ...fields, firstDueDate, nextDueDate: firstDueDate });
+      } else {
+        transaction.set(ref, {
+          ...fields, id: ref.id, lastExecuted: null, firstDueDate, nextDueDate: firstDueDate
+        });
       }
-    }
-  } else {
-    // New
-    const newId = 'act-' + Date.now();
-    activitiesList.push({
-      id: newId,
-      title,
-      description,
-      periodicity,
-      qrCode,
-      assignedTo,
-      lastExecuted: null,
-      firstDueDate,
-      nextDueDate: firstDueDate
     });
+    await syncDataFromFirebase(currentUser);
+  } catch (error) {
+    console.error('Erro ao salvar atividade:', error);
+    alert('Não foi possível salvar a atividade.');
+    return;
   }
-
-  await saveActivities();
   loadAdminActivities();
   closeActivityModal();
 }
@@ -774,10 +628,10 @@ function loadAdminHistory() {
   historyList.forEach(hist => {
     const tr = document.createElement('tr');
     tr.innerHTML = `
-      <td>${formatDateTime(hist.timestamp)}</td>
-      <td><strong>${hist.activityTitle}</strong></td>
-      <td>${hist.techName}</td>
-      <td style="font-style: italic; color: #cbd5e1;">"${hist.comment || '-'}"</td>
+      <td>${escapeReportHtml(formatDateTime(hist.timestamp))}</td>
+      <td><strong>${escapeReportHtml(hist.activityTitle)}</strong></td>
+      <td>${escapeReportHtml(hist.techName)}</td>
+      <td style="font-style: italic; color: #cbd5e1;">"${escapeReportHtml(hist.comment || '-')}"</td>
     `;
     tbody.appendChild(tr);
   });
@@ -1330,28 +1184,43 @@ async function validateAndExecute(scannedCode) {
 
     const comment = document.getElementById('exec-comment').value.trim();
     
-    // Create history entry
-    const historyEntry = {
-      timestamp: new Date().toISOString(),
-      activityId: currentExecutingActivity.id,
-      activityTitle: currentExecutingActivity.title,
-      techUsername: currentUser.username,
-      techName: currentUser.name,
-      comment: comment
-    };
-
-    await addHistoryRecord(historyEntry);
-
-    // Update activity execution times
-    const idx = activitiesList.findIndex(a => a.id === currentExecutingActivity.id);
-    if (idx > -1) {
-      const today = new Date();
-      activitiesList[idx].lastExecuted = formatDateKey(today);
-      // Next Due Date = Today + Periodicity
-      activitiesList[idx].nextDueDate = getFutureDate(activitiesList[idx].periodicity);
+    const activity = currentExecutingActivity;
+    const user = currentUser;
+    const now = new Date();
+    const ref = db.collection('activities').doc(activity.id);
+    const history = db.collection('history').doc();
+    try {
+      const dates = await db.runTransaction(async transaction => {
+        const snapshot = await transaction.get(ref);
+        const latest = snapshot.data();
+        if (!latest || latest.qrCode !== scannedCode ||
+            latest.nextDueDate !== activity.nextDueDate ||
+            latest.lastExecutionId !== activity.lastExecutionId) {
+          throw new Error('Atividade alterada desde a abertura');
+        }
+        const next = new Date(now);
+        next.setDate(next.getDate() + Number(latest.periodicity));
+        const update = {
+          lastExecuted: formatDateKey(now),
+          nextDueDate: formatDateKey(next),
+          lastExecutionId: history.id
+        };
+        transaction.set(history, {
+          activityId: activity.id, activityTitle: latest.title,
+          techUsername: user.username, techName: user.name,
+          timestamp: now.toISOString(), comment
+        });
+        transaction.update(ref, update);
+        return update;
+      });
+      const existing = activitiesList.find(item => item.id === activity.id);
+      if (existing) Object.assign(existing, dates);
+    } catch (error) {
+      console.error('Erro ao concluir atividade:', error);
+      feedback.className = 'badge badge-danger';
+      feedback.innerText = 'A inspeção não foi registrada. Reabra a atividade e tente novamente.';
+      return false;
     }
-
-    await saveActivities();
 
     setTimeout(() => {
       alert("Atividade concluída com sucesso!");
@@ -1530,33 +1399,10 @@ async function registerFcmToken(showErrors = true) {
 
     const token = await messaging.getToken(tokenOptions);
     if (token) {
-      console.log('FCM Token registrado:', token);
       const deviceId = createNotificationDeviceId(token);
-      const updatedAt = new Date().toISOString();
-
       await db.collection('notificationDevices').doc(deviceId).set({
-        token,
-        username: currentUser.username,
-        updatedAt,
-        appSecretKey: APP_SECRET_KEY
+        token, username: currentUser.username, updatedAt: new Date().toISOString()
       });
-
-      await db.collection('users').doc(currentUser.username).set({
-        fcmToken: token,
-        fcmTokenUpdatedAt: updatedAt,
-        appSecretKey: APP_SECRET_KEY
-      }, { merge: true });
-
-      const duplicateUsers = await db.collection('users').where('fcmToken', '==', token).get();
-      const duplicateBatch = db.batch();
-      let hasDuplicates = false;
-      duplicateUsers.forEach(doc => {
-        if (doc.id !== currentUser.username) {
-          duplicateBatch.set(doc.ref, { fcmToken: null, fcmTokenUpdatedAt: null }, { merge: true });
-          hasDuplicates = true;
-        }
-      });
-      if (hasDuplicates) await duplicateBatch.commit();
 
       localStorage.setItem('notification_device_id', deviceId);
       localStorage.setItem('notification_device_user', currentUser.username);
@@ -1589,11 +1435,6 @@ async function unregisterCurrentNotificationDevice(username) {
 
   try {
     await db.collection('notificationDevices').doc(deviceId).delete();
-    await db.collection('users').doc(username).set({
-      fcmToken: null,
-      fcmTokenUpdatedAt: null,
-      appSecretKey: APP_SECRET_KEY
-    }, { merge: true });
     localStorage.removeItem('notification_device_id');
     localStorage.removeItem('notification_device_user');
   } catch (error) {
@@ -1654,32 +1495,21 @@ function formatDateTime(isoString) {
 // ----------------------------------------------------
 window.addEventListener('DOMContentLoaded', async () => {
   // Service Worker Registration
-  if ('serviceWorker' in navigator) {
+  if (!localPilot && 'serviceWorker' in navigator) {
     registerAppServiceWorker()
       .then(reg => console.log('Service Worker registrado com sucesso!', reg))
       .catch(err => console.error('Erro ao registrar Service Worker:', err));
   }
 
-  // Database setup
-  await initDatabase();
-
-  // Check Session storage for auto-login
-  const savedUser = sessionStorage.getItem('logged_user');
-  if (savedUser) {
-    currentUser = JSON.parse(savedUser);
-    updateHeader();
-    if (currentUser.role === 'admin') {
-      loadAdminUsers();
-      loadAdminActivities();
-      showPage('admin-activities');
-    } else {
-      loadTechnicianActivities();
-      showPage('tech-home');
-      checkNotificationBanner();
-    }
-  } else {
-    logout();
+  sessionStorage.removeItem('logged_user');
+  localStorage.removeItem('inspec_users');
+  if (!loadFirebaseConfig() || typeof firebase.auth !== 'function') {
+    loginFeedback('Não foi possível conectar ao Firebase. Verifique a conexão e recarregue.');
+    return;
   }
+  firebase.auth().languageCode = 'pt';
+  firebase.auth().onAuthStateChanged(applyAuthSession);
+  document.getElementById('login-reset').addEventListener('click', resetLoginPassword);
 
   // Bind Form Submits
   document.getElementById('login-form').addEventListener('submit', handleLogin);

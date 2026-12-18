@@ -1,0 +1,112 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function linkPath() {
+      return /databases/$(database)/documents/accessProfiles/$(request.auth.uid);
+    }
+
+    function username() {
+      return get(linkPath()).data.username;
+    }
+
+    function profilePath() {
+      return /databases/$(database)/documents/users/$(username());
+    }
+
+    function technicianUsername() {
+      return get(linkPath()).data.get('technicianUsername', username());
+    }
+
+    function technicianPath() {
+      return /databases/$(database)/documents/users/$(technicianUsername());
+    }
+
+    function hasRole(role) {
+      return request.auth != null
+        && exists(linkPath()) && exists(profilePath()) && get(profilePath()).data.role == role;
+    }
+
+    function isAdmin() {
+      return hasRole('admin');
+    }
+
+    function isTechnician() {
+      return request.auth != null && exists(linkPath()) && exists(technicianPath())
+        && get(technicianPath()).data.role == 'tecnico';
+    }
+
+    function isAssigned(activity) {
+      return technicianUsername() in activity.assignedTo;
+    }
+
+    function isDateKey(value) {
+      return value is string && value.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}');
+    }
+
+    function recordsExecution(activityId) {
+      let updated = request.resource.data;
+      let historyId = updated.lastExecutionId;
+      let historyPath = /databases/$(database)/documents/history/$(historyId);
+      return isTechnician() && isAssigned(resource.data)
+        && updated.diff(resource.data).affectedKeys().hasOnly(['lastExecuted', 'nextDueDate', 'lastExecutionId'])
+        && isDateKey(updated.lastExecuted) && isDateKey(updated.nextDueDate)
+        && historyId is string && !exists(historyPath) && existsAfter(historyPath)
+        && getAfter(historyPath).data.activityId == activityId
+        && getAfter(historyPath).data.techUsername == technicianUsername();
+    }
+
+    match /accessProfiles/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+    }
+
+    match /users/{name} {
+      allow get: if isAdmin()
+        || (request.auth != null
+            && exists(linkPath()) && username() == name);
+      allow list: if isAdmin();
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'role'])
+        && request.resource.data.name is string
+        && request.resource.data.role in ['admin', 'tecnico']
+        && (name != username() || request.resource.data.role == 'admin');
+      allow delete: if isAdmin() && name != username() && name != 'admin';
+    }
+
+    match /activities/{activityId} {
+      allow read: if isAdmin() || (isTechnician() && isAssigned(resource.data));
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || recordsExecution(activityId);
+    }
+
+    match /history/{historyId} {
+      allow read: if isAdmin();
+      allow create: if isTechnician()
+        && request.resource.data.keys().hasOnly(['timestamp', 'activityId', 'activityTitle', 'techUsername', 'techName', 'comment'])
+        && request.resource.data.techUsername == technicianUsername()
+        && request.resource.data.techName == get(technicianPath()).data.name
+        && request.resource.data.comment is string && request.resource.data.timestamp is string
+        && validHistoryActivity(request.resource.data.activityId, historyId);
+    }
+
+    function validHistoryActivity(activityId, historyId) {
+      let path = /databases/$(database)/documents/activities/$(activityId);
+      return isAssigned(get(path).data)
+        && get(path).data.get('lastExecutionId', '') != historyId
+        && getAfter(path).data.lastExecutionId == historyId
+        && request.resource.data.activityTitle == getAfter(path).data.title;
+    }
+
+    match /notificationDevices/{deviceId} {
+      allow create: if isTechnician() && validDevice();
+      allow update: if isTechnician() && resource.data.username == technicianUsername() && validDevice();
+      allow delete: if isTechnician() && resource.data.username == technicianUsername();
+    }
+
+    function validDevice() {
+      return request.resource.data.keys().hasOnly(['token', 'username', 'updatedAt'])
+        && request.resource.data.username == technicianUsername()
+        && request.resource.data.token is string
+        && request.resource.data.updatedAt is string;
+    }
+  }
+}

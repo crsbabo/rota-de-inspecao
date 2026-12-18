@@ -20,9 +20,12 @@ const messaging = admin.messaging();
 
 async function loadRecipients(usersSnapshot) {
   const candidates = [];
+  const activeTechnicians = new Set();
 
   usersSnapshot.forEach(doc => {
     const data = doc.data();
+    if (data.role !== 'tecnico') return;
+    activeTechnicians.add(doc.id);
     if (data.fcmToken) {
       candidates.push({
         username: doc.id,
@@ -37,7 +40,7 @@ async function loadRecipients(usersSnapshot) {
   const devicesSnapshot = await db.collection('notificationDevices').get();
   devicesSnapshot.forEach(doc => {
     const data = doc.data();
-    if (data.token && data.username) {
+    if (data.token && activeTechnicians.has(data.username)) {
       candidates.push({
         username: data.username,
         token: data.token,

@@ -18,6 +18,7 @@
   
   <!-- Firebase SDKs (Compat mode for simple CDN integration) -->
   <script defer src="https://www.gstatic.com/firebasejs/9.6.1/firebase-app-compat.js"></script>
+  <script defer src="https://www.gstatic.com/firebasejs/9.6.1/firebase-auth-compat.js"></script>
   <script defer src="https://www.gstatic.com/firebasejs/9.6.1/firebase-firestore-compat.js"></script>
   <script defer src="https://www.gstatic.com/firebasejs/9.6.1/firebase-messaging-compat.js"></script>
   
@@ -37,6 +38,7 @@
       <div id="logged-user-badge" class="user-badge"></div>
       <div id="logged-user-name" style="font-weight: 500; font-size: 0.95rem;"></div>
 
+      <button id="switch-profile" class="btn btn-secondary btn-sm" type="button" onclick="switchProfile()" hidden>Trocar perfil</button>
       <button class="btn btn-secondary btn-sm" onclick="logout()">Sair</button>
     </div>
   </header>
@@ -54,14 +56,15 @@
           </div>
           <form id="login-form">
             <div class="form-group">
-              <label for="login-username">Usuário</label>
-              <input type="text" id="login-username" class="input-control" placeholder="Digite seu usuário" required autocomplete="username">
+              <label for="login-username">E-mail</label>
+              <input type="email" id="login-username" class="input-control" placeholder="Digite seu e-mail" required autocomplete="username">
             </div>
             <div class="form-group">
               <label for="login-password">Senha</label>
               <input type="password" id="login-password" class="input-control" placeholder="Digite sua senha" required autocomplete="current-password">
             </div>
-            <div id="login-error" class="badge badge-danger" style="display: none; width: 100%; padding: 0.75rem; margin-bottom: 1rem; border-radius: var(--border-radius-md);"></div>
+            <div id="login-error" role="status" class="badge badge-info" style="display: none; width: 100%; padding: 0.75rem; margin-bottom: 1rem; border-radius: var(--border-radius-md);"></div>
+            <button type="button" id="login-reset" class="btn btn-secondary btn-sm">Primeiro acesso ou esqueci a senha</button>
             <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 1rem; padding: 0.85rem;">Entrar</button>
           </form>
         </div>
@@ -97,7 +100,7 @@
           <div id="admin-users" class="admin-sub-page">
             <div class="section-header">
               <h2>Gerenciar Técnicos</h2>
-              <button class="btn btn-primary" onclick="openUserModal()">+ Novo Técnico</button>
+              <p>Novas contas são cadastradas pelo administrador no Firebase.</p>
             </div>
             <div id="users-cards-grid" class="grid-cards">
               <!-- Dynamically populated -->
@@ -317,8 +320,6 @@
             <input type="text" id="user-name" class="input-control" placeholder="Ex: João Silva" required>
           </div>
           <div class="form-group">
-            <label for="user-password">Senha</label>
-            <input type="text" id="user-password" class="input-control" placeholder="Digite a senha provisória" required>
           </div>
           <div class="form-group">
             <label for="user-role">Função / Nível de Acesso</label>
