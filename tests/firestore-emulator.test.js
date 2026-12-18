@@ -71,6 +71,15 @@ test('Firestore evaluates access by account and records only a paired inspection
   assert.equal((await request('/activities/assigned', tech)).status, 200);
   assert.equal((await request('/activities/private', tech)).status, 403);
   assert.equal((await request('/users', tech)).status, 403);
+  const preferencePath = '/notificationSettings/adminDailyEmail';
+  const enabled = { fields: { enabled: { booleanValue: true } } };
+  assert.equal((await request(preferencePath, tech)).status, 403);
+  assert.equal((await request(preferencePath, tech, 'PATCH', enabled)).status, 403);
+  assert.equal((await request(preferencePath, admin, 'PATCH', enabled)).status, 403);
+  assert.equal((await request('/notificationSettings/adminEmailTransport', 'owner', 'PATCH', {
+    fields: { ready: { booleanValue: true } }
+  })).status, 200);
+  assert.equal((await request(preferencePath, admin, 'PATCH', enabled)).status, 200);
   assert.equal((await request('/history', tech)).status, 403);
   assert.equal((await request('/activities/private', tech, 'DELETE')).status, 403);
   const unfiltered = await request(':runQuery', tech, 'POST', {

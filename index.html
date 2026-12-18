@@ -109,6 +109,12 @@
 
           <!-- Admin View: Activity Status Report -->
           <div id="admin-report" class="admin-sub-page">
+            <section id="admin-email-section" class="report-filters" hidden>
+              <div class="form-group">
+                <label><input type="checkbox" id="admin-email-enabled" onchange="saveAdminEmailSetting()" disabled> Receber resumo diário por e-mail</label>
+                <small id="admin-email-message" role="status"></small>
+              </div>
+            </section>
             <div class="section-header report-section-header">
               <h2>Relatório de Atividades</h2>
               <div class="report-export-actions" aria-label="Exportar relatório de atividades">

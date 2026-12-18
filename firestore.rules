@@ -102,6 +102,17 @@ service cloud.firestore {
       allow delete: if isTechnician() && resource.data.username == technicianUsername();
     }
 
+    match /notificationSettings/{setting} {
+      allow get: if isAdmin() && username() == 'admin'
+        && setting in ['adminDailyEmail', 'adminEmailTransport'];
+      allow create, update: if isAdmin() && username() == 'admin'
+        && setting == 'adminDailyEmail'
+        && request.resource.data.keys().hasOnly(['enabled'])
+        && request.resource.data.enabled is bool
+        && (!request.resource.data.enabled ||
+          get(/databases/$(database)/documents/notificationSettings/adminEmailTransport).data.ready == true);
+    }
+
     function validDevice() {
       return request.resource.data.keys().hasOnly(['token', 'username', 'updatedAt'])
         && request.resource.data.username == technicianUsername()

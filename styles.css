@@ -442,6 +442,10 @@ main {
   margin-bottom: 0;
 }
 
+#admin-email-section[hidden] {
+  display: none;
+}
+
 @media (max-width: 640px) {
   #admin-history .section-header {
     align-items: flex-start;

@@ -33,3 +33,23 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           TEST_USERNAME: ${{ inputs.test_username }}
         run: node scripts/enviar-notificacoes.js
+
+  resumo-admin:
+    if: github.event_name == 'schedule'
+    name: Enviar resumo de inspeções ao administrador
+    runs-on: ubuntu-latest
+    concurrency:
+      group: resumo-diario-admin
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm install firebase-admin
+      - run: node scripts/enviar-resumo-admin.js
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          ADMIN_EMAIL_FROM: ${{ vars.ADMIN_EMAIL_FROM }}
+          ADMIN_EMAIL_TO: ${{ secrets.ADMIN_EMAIL_TO }}
